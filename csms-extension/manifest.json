@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "CSMS 每日待辦整理",
+  "version": "0.1.0",
+  "description": "讀取照顧服務管理資訊平臺（CSMS）新案、計畫退件、異動通報、醫師意見書未讀清單。只讀取，不送出、不改資料。",
+  "permissions": ["scripting", "storage"],
+  "host_permissions": ["https://csms.mohw.gov.tw/*"],
+  "action": { "default_title": "CSMS 每日待辦" },
+  "background": { "service_worker": "background.js" }
+}

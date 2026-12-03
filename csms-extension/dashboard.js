@@ -1,0 +1,211 @@
+// CSMS 每日待辦：在已登入的 CSMS 分頁內，以同源 GET 呼叫清單 JSON 介面。
+// 只用查詢（GET）介面；不呼叫 readCa100ByPi400a / clearFlowRead / edit100 等會改變讀取狀態的介面。
+
+const BASE = 'https://csms.mohw.gov.tw'
+
+// 每個項目 = CSMS 某清單頁的查詢參數（取自 CA-LIST28 / CH-LIST100 / FH-LIST2 頁面原始碼）
+const QUERIES = [
+  { key: 'newInit', title: '新進初評個案（未消除 new!）', kind: 'ca',
+    path: '/lcms/ca/filter', params: { doQuery: 'true', qlist28: 'yes', qlist28read: 'false', ca110planType: '1' } },
+  { key: 'newRe', title: '新進複評個案（未消除 new!）', kind: 'ca',
+    path: '/lcms/ca/filter', params: { doQuery: 'true', qlist28: 'yes', qlist28read: 'false', ca110planType: '2' } },
+  { key: 'waitPlan', title: '照顧計畫待擬定', kind: 'ca', timeliness: true,
+    path: '/lcms/ca/filter', params: { doQuery: 'true', qlist28: 'yes', waitPi400aPlan: 'true' } },
+  { key: 'planReject', title: '照顧計畫被退件', kind: 'ca', hot: true,
+    path: '/lcms/ca/filter', params: { doQuery: 'true', qlist28: 'yes', planReject: 'true' } },
+  { key: 'ch', title: '異動通報待讀取', kind: 'ch', hot: true,
+    path: '/lcms/ch/filter100', params: { doQuery: 'true', other: 'to', isread: '0' } },
+  { key: 'fh', title: '醫師意見書尚未讀取', kind: 'fh',
+    path: '/lcms/fh/filter', params: { doQuery: 'true', fh200HintPi400aHint: 'true' } },
+]
+
+const PAGE = 100
+let lastData = null
+
+const $ = (id) => document.getElementById(id)
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+
+// 民國日期 "115/12/03" → Date
+function rocToDate(s) {
+  const m = /^(\d{2,3})\/(\d{1,2})\/(\d{1,2})/.exec(String(s || '').trim())
+  if (!m) return null
+  return new Date(Number(m[1]) + 1911, Number(m[2]) - 1, Number(m[3]))
+}
+function daysSince(roc) {
+  const d = rocToDate(roc)
+  if (!d) return null
+  const today = new Date(); today.setHours(0, 0, 0, 0)
+  return Math.round((today - d) / 86400000)
+}
+function fmtDate(v) {
+  if (v == null || v === '') return ''
+  if (typeof v === 'number') {
+    const d = new Date(v)
+    return `${d.getFullYear() - 1911}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`
+  }
+  return String(v)
+}
+
+// 這個函式會被注入到 CSMS 分頁執行（同源，自動帶登入狀態）
+async function fetchInPage(queries, pageSize) {
+  const out = {}
+  for (const q of queries) {
+    try {
+      let rows = [], total = null, offset = 0
+      while (true) {
+        const p = new URLSearchParams({ ...q.params, limit: String(pageSize), offset: String(offset) })
+        const res = await fetch(q.path + '?' + p.toString(), { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+        const text = await res.text()
+        let json
+        try { json = JSON.parse(text) } catch { throw new Error('回傳不是資料（可能登入逾時，請重新登入 CSMS）') }
+        const pageRows = Array.isArray(json) ? json : (json.rows || [])
+        total = Array.isArray(json) ? pageRows.length : (json.total ?? pageRows.length)
+        rows = rows.concat(pageRows)
+        offset += pageSize
+        if (Array.isArray(json) || pageRows.length === 0 || rows.length >= total) break
+      }
+      out[q.key] = { ok: true, total, rows }
+    } catch (e) {
+      out[q.key] = { ok: false, error: String(e.message || e) }
+    }
+  }
+  return out
+}
+
+// 送退審紀錄（GET，僅檢視）：解析成 [時間, 動作, 人員, 單位]
+async function fetchFlowInPage(ca100id) {
+  const res = await fetch('/lcms/ca/showFlowMessage/' + encodeURIComponent(ca100id), { credentials: 'same-origin' })
+  const html = await res.text()
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  return [...doc.querySelectorAll('tr')]
+    .map((tr) => [...tr.querySelectorAll('td')].map((td) => td.innerText.replace(/\s+/g, ' ').trim()))
+    .filter((r) => r.length >= 2)
+}
+
+async function findCsmsTab() {
+  const tabs = await chrome.tabs.query({ url: BASE + '/*' })
+  if (!tabs.length) throw new Error('找不到 CSMS 分頁，請先開啟並登入 https://csms.mohw.gov.tw')
+  return tabs[0]
+}
+
+async function runInCsms(func, args) {
+  const tab = await findCsmsTab()
+  const [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func, args })
+  return r.result
+}
+
+async function refresh() {
+  $('status').textContent = '抓取中…'
+  $('status').className = 'note'
+  try {
+    lastData = await runInCsms(fetchInPage, [QUERIES.map(({ key, path, params }) => ({ key, path, params })), PAGE])
+    render()
+    $('status').textContent = '更新時間 ' + new Date().toLocaleTimeString()
+  } catch (e) {
+    $('status').textContent = e.message
+    $('status').className = 'err'
+  }
+}
+
+function caseLink(row) {
+  return `<a href="${BASE}/lcms/ca/edit28/${encodeURIComponent(row.id)}" target="_blank">${esc(row.name)}</a><br>${esc(row.idno)}`
+}
+
+function renderCa(q, data, planDays) {
+  const head = `<tr><th>#</th><th>案號／狀態</th><th>姓名／身分證</th><th>CMS／福利身分</th><th>申請／開案</th>
+    <th>評估</th><th>評估日期</th><th>核定日期</th><th>指派日期</th><th>指派後天數</th><th>居住地</th><th>照專</th><th>送退審紀錄</th></tr>`
+  const body = data.rows.map((r, i) => {
+    const days = daysSince(r.toPi400aDt)
+    const overdue = q.timeliness && planDays !== '' && days != null && days > Number(planDays)
+    return `<tr class="${overdue ? 'overdue' : ''}">
+      <td>${i + 1}</td>
+      <td>${esc(r.caseno)}<br>${esc(r.caseStatusCh)}</td>
+      <td>${caseLink(r)}</td>
+      <td>${esc(r.cmsLev)}<br>${esc(r.sptype)}</td>
+      <td>${esc(r.applyDt)}<br>${esc(r.openDt)}</td>
+      <td>${r.servStatus ? '✔' : '✖'}</td>
+      <td>${esc(r.evalDt)}</td>
+      <td>${esc(r.maxInstructDt)}</td>
+      <td>${esc(r.toPi400aDt)}</td>
+      <td>${days == null ? '' : days}${overdue ? '（逾期）' : ''}</td>
+      <td>${esc(r.informTwnspname)}</td>
+      <td>${esc(r.mainGb200)}<br>${esc(r.mainUser)}</td>
+      <td><button data-flow="${esc(r.id)}">查看</button><div class="flow" id="flow-${esc(r.id)}"></div></td>
+    </tr>`
+  }).join('')
+  return `<table>${head}${body}</table>`
+}
+
+function renderCh(data) {
+  const head = `<tr><th>#</th><th>通報日期</th><th>類型</th><th>主旨</th><th>通報目標</th><th>通報人</th><th>個案</th><th>狀態</th><th></th></tr>`
+  const body = data.rows.map((r, i) => `<tr>
+    <td>${i + 1}</td>
+    <td>${esc(fmtDate(r.bullDt))}</td>
+    <td>${esc(r.ptypeDesc)}</td>
+    <td>${esc(r.title)}</td>
+    <td>${esc(r.target)}</td>
+    <td>${esc(r.to2)}-${esc(r.bullName)}</td>
+    <td>${esc(r.ca100Name)}<br>${esc(r.ca100Idno)}</td>
+    <td>${esc(r.isreadCh)}</td>
+    <td><a href="${BASE}/lcms/ch/edit100/${encodeURIComponent(r.id)}" target="_blank" title="開啟後 CSMS 可能標記為已讀">開啟讀取</a></td>
+  </tr>`).join('')
+  return `<table>${head}${body}</table>`
+}
+
+function renderFh(data) {
+  const head = `<tr><th>#</th><th>案號</th><th>姓名／身分證</th><th>CMS</th><th>居家醫師院所</th><th>派案日期</th><th>醫師</th><th>個管師</th><th>意見書數(當年度)</th></tr>`
+  const body = data.rows.map((r, i) => `<tr>
+    <td>${i + 1}</td>
+    <td>${esc(r.caseno)}<br>${esc(r.caseStatusCh)}</td>
+    <td><a href="${BASE}/lcms/fh/editCaseDetail/${encodeURIComponent(r.id)}" target="_blank">${esc(r.name)}</a><br>${esc(r.idno)}</td>
+    <td>${esc(r.cmsLev)}</td>
+    <td>${esc(r.orgName)}</td>
+    <td>${esc(r.toPi400FhDt)}</td>
+    <td>${esc(r.doctorName)}</td>
+    <td>${esc(r.nursingName)}</td>
+    <td>${esc(r.fh200cnt)}</td>
+  </tr>`).join('')
+  return `<table>${head}${body}</table>`
+}
+
+function render() {
+  if (!lastData) return
+  const planDays = $('planDays').value
+  $('summary').innerHTML = QUERIES.map((q) => {
+    const d = lastData[q.key]
+    const n = d && d.ok ? d.total : '錯誤'
+    const hot = q.hot && d && d.ok && d.total > 0
+    return `<div class="card ${hot ? 'hot' : ''}" data-jump="${q.key}"><b>${esc(n)}</b>${esc(q.title)}</div>`
+  }).join('')
+  $('content').innerHTML = QUERIES.map((q) => {
+    const d = lastData[q.key]
+    let inner
+    if (!d || !d.ok) inner = `<div class="err">${esc(d ? d.error : '無資料')}</div>`
+    else if (!d.rows.length) inner = '<div class="note">無</div>'
+    else if (q.kind === 'ca') inner = renderCa(q, d, planDays)
+    else if (q.kind === 'ch') inner = renderCh(d)
+    else inner = renderFh(d)
+    return `<section id="sec-${q.key}"><h2>${esc(q.title)}（${d && d.ok ? d.total : '-'}）</h2>${inner}</section>`
+  }).join('')
+}
+
+document.addEventListener('click', async (e) => {
+  const jump = e.target.closest('[data-jump]')
+  if (jump) { $('sec-' + jump.dataset.jump)?.scrollIntoView({ behavior: 'smooth' }); return }
+  const btn = e.target.closest('[data-flow]')
+  if (btn) {
+    const id = btn.dataset.flow
+    const box = $('flow-' + id)
+    box.textContent = '讀取中…'
+    try {
+      const rows = await runInCsms(fetchFlowInPage, [id])
+      box.innerHTML = rows.length ? rows.map((r) => esc(r.join('｜'))).join('<br>') : '無紀錄'
+    } catch (err) {
+      box.textContent = err.message
+    }
+  }
+})
+
+$('refresh').addEventListener('click', refresh)
+chrome.storage.local.get('planDays').then(({ planDays }) => { if (planDays != null) $('planDays').value = planDays })
+$('planDays').addEventListener('change', () => { chrome.storage.local.set({ planDays: $('planDays').value }); render() })
