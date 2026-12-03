@@ -24,6 +24,7 @@ const QUERIES = [
 const PAGE = 100
 const GAP_MS = 4000 // CSMS 查詢按鈕本身有 3 秒冷卻，這裡每次間隔 4 秒
 let lastData = null
+let lastFlows = {}
 
 const $ = (id) => document.getElementById(id)
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
@@ -103,6 +104,50 @@ async function fetchFlowInPage(ca110id) {
     .filter((r) => r.length >= 2)
 }
 
+// 批次抓送退審紀錄（注入 CSMS 分頁執行，需自成一體），每筆間隔 gap 毫秒
+async function fetchFlowsInPage(ids, gap) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const out = {}
+  for (let i = 0; i < ids.length; i++) {
+    await sleep(gap)
+    try {
+      let res = await fetch('/lcms/ca/showCa110AunitSubmitL?ca110id=' + encodeURIComponent(ids[i]) + '&_=' + Date.now(), { credentials: 'same-origin' })
+      if (res.status === 429) { await sleep(15000); res = await fetch('/lcms/ca/showCa110AunitSubmitL?ca110id=' + encodeURIComponent(ids[i]) + '&_=' + Date.now(), { credentials: 'same-origin' }) }
+      if (res.status === 429) { out[ids[i]] = { ok: false, error: '429 請求過多' }; continue }
+      const doc = new DOMParser().parseFromString(await res.text(), 'text/html')
+      out[ids[i]] = { ok: true, rows: [...doc.querySelectorAll('tr')]
+        .map((tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent.replace(/\s+/g, ' ').trim()))
+        .filter((r) => r.length >= 2) }
+    } catch (e) {
+      out[ids[i]] = { ok: false, error: String(e.message || e) }
+    }
+  }
+  return out
+}
+
+// 時效：量表核過（最後一次）起算 days 天內須 A單位送審
+function calcTimeliness(rows, days) {
+  let passedIdx = -1
+  rows.forEach((r, i) => { if (/量表核過/.test(r[1] || '')) passedIdx = i })
+  if (passedIdx < 0) return { text: '無量表核過紀錄', overdue: false }
+  const passedAt = rocDateTime(rows[passedIdx][0])
+  if (!passedAt) return { text: '時間無法判讀', overdue: false }
+  const deadline = new Date(passedAt.getTime() + days * 86400000)
+  const submitRow = rows.slice(passedIdx + 1).find((r) => /A單位送審/.test(r[1] || ''))
+  const fmt = (d) => `${d.getFullYear() - 1911}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const hrs = (ms) => (ms / 3600000).toFixed(1)
+  if (submitRow) {
+    const at = rocDateTime(submitRow[0])
+    if (!at) return { passed: fmt(passedAt), text: '已送審（時間無法判讀）', overdue: false }
+    const late = at > deadline
+    return { passed: fmt(passedAt), text: `已送審，費時 ${hrs(at - passedAt)} 小時${late ? '（逾期）' : ''}`, overdue: late }
+  }
+  const left = deadline - Date.now()
+  return left >= 0
+    ? { passed: fmt(passedAt), text: `未送審，期限 ${fmt(deadline)}，剩 ${hrs(left)} 小時`, overdue: false, soon: left < 86400000 }
+    : { passed: fmt(passedAt), text: `未送審，已逾期 ${hrs(-left)} 小時`, overdue: true }
+}
+
 // 清單資料中找計畫編號欄位（欄位名稱未確認，先找含 ca110 且結尾為 id 的欄位）
 function findCa110Id(row) {
   const key = Object.keys(row).find((k) => /ca110/i.test(k) && /id$/i.test(k))
@@ -155,7 +200,18 @@ async function refresh() {
   $('status').className = 'note'
   try {
     lastData = await runInCsms(fetchInPage, [QUERIES.map(({ key, path, params }) => ({ key, path, params })), PAGE, GAP_MS])
+    lastFlows = {}
     render()
+    // 待擬定個案：自動抓送退審紀錄計算時效
+    const ids = QUERIES.filter((q) => q.timeliness)
+      .flatMap((q) => (lastData[q.key]?.ok ? lastData[q.key].rows : []))
+      .map(findCa110Id).filter(Boolean)
+    const uniq = [...new Set(ids)]
+    if (uniq.length) {
+      $('status').textContent = `抓取待擬定個案的送退審紀錄（${uniq.length} 筆，約 ${uniq.length * GAP_MS / 1000} 秒）…`
+      lastFlows = await runInCsms(fetchFlowsInPage, [uniq, GAP_MS])
+      render()
+    }
     $('status').textContent = '更新時間 ' + new Date().toLocaleTimeString()
   } catch (e) {
     $('status').textContent = e.message
@@ -171,11 +227,19 @@ function caseLink(row) {
 
 function renderCa(q, data, planDays) {
   const head = `<tr><th>#</th><th>案號／狀態</th><th>姓名／身分證</th><th>CMS／福利身分</th><th>申請／開案</th>
-    <th>評估</th><th>評估日期</th><th>核定日期</th><th>指派日期</th><th>指派後天數</th><th>居住地</th><th>照專</th><th>送退審紀錄</th></tr>`
+    <th>評估</th><th>評估日期</th><th>核定日期</th><th>指派日期</th>${q.timeliness ? '<th>量表核過</th><th>時效</th>' : ''}<th>居住地</th><th>照專</th><th>送退審紀錄</th></tr>`
   const body = data.rows.map((r, i) => {
-    const days = daysSince(r.toPi400aDt)
-    const overdue = q.timeliness && planDays !== '' && days != null && days > Number(planDays)
-    return `<tr class="${overdue ? 'overdue' : ''}">
+    const pid = findCa110Id(r)
+    let tl = null
+    if (q.timeliness) {
+      const f = pid && lastFlows[pid]
+      if (!pid) tl = { text: '清單無計畫編號' }
+      else if (!f) tl = { text: '讀取中…' }
+      else if (!f.ok) tl = { text: f.error }
+      else tl = calcTimeliness(f.rows, Number(planDays) || 2)
+    }
+    const overdue = tl && tl.overdue
+    return `<tr class="${overdue ? 'overdue' : tl && tl.soon ? 'soon' : ''}">
       <td>${i + 1}</td>
       <td>${esc(r.caseno)}<br>${esc(r.caseStatusCh)}</td>
       <td>${caseLink(r)}</td>
@@ -185,7 +249,7 @@ function renderCa(q, data, planDays) {
       <td>${esc(r.evalDt)}</td>
       <td>${esc(r.maxInstructDt)}</td>
       <td>${esc(r.toPi400aDt)}</td>
-      <td>${days == null ? '' : days}${overdue ? '（逾期）' : ''}</td>
+      ${q.timeliness ? `<td>${esc(tl.passed || '')}</td><td>${esc(tl.text)}</td>` : ''}
       <td>${esc(r.informTwnspname)}</td>
       <td>${esc(r.mainGb200)}<br>${esc(r.mainUser)}</td>
       <td>${findCa110Id(r) ? `<button data-flow="${esc(findCa110Id(r))}">查看</button><div class="flow" id="flow-${esc(findCa110Id(r))}"></div>` : '<span class="note">清單無計畫編號</span>'}</td>
@@ -273,5 +337,5 @@ $('showKeys').addEventListener('click', () => {
     return q.title + '：' + (row ? Object.keys(row).join(', ') : '（無資料）')
   }).join('\n')
 })
-chrome.storage.local.get('planDays').then(({ planDays }) => { if (planDays != null) $('planDays').value = planDays })
+chrome.storage.local.get('planDays').then(({ planDays }) => { $('planDays').value = planDays || 2 })
 $('planDays').addEventListener('change', () => { chrome.storage.local.set({ planDays: $('planDays').value }); render() })
