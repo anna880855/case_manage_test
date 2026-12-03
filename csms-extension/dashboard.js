@@ -14,7 +14,9 @@ const QUERIES = [
   { key: 'planReject', title: '照顧計畫被退件', kind: 'ca', hot: true,
     path: '/lcms/ca/filter', params: { doQuery: 'true', qlist28: 'yes', planReject: 'true' } },
   { key: 'ch', title: '異動通報待讀取', kind: 'ch', hot: true,
-    path: '/lcms/ch/filter100', params: { doQuery: 'true', other: 'to', isread: '0' } },
+    // 參數完全照 CH-LIST100 頁面 data-url
+    path: '/lcms/ch/filter100', params: { doQuery: 'true', other: 'to', isread: '0',
+      iframe_tab_params: 'cascade tabid=PORTAL', nextid: 'BOARD-CA-waitRead', format: '' } },
   { key: 'fh', title: '醫師意見書尚未讀取', kind: 'fh',
     path: '/lcms/fh/filter', params: { doQuery: 'true', fh200HintPi400aHint: 'true' } },
 ]
@@ -54,10 +56,14 @@ async function fetchInPage(queries, pageSize) {
       let rows = [], total = null, offset = 0
       while (true) {
         const p = new URLSearchParams({ ...q.params, limit: String(pageSize), offset: String(offset) })
-        const res = await fetch(q.path + '?' + p.toString(), { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+        const url = q.path + '?' + p.toString()
+        const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
         const text = await res.text()
         let json
-        try { json = JSON.parse(text) } catch { throw new Error('回傳不是資料（可能登入逾時，請重新登入 CSMS）') }
+        try { json = JSON.parse(text) } catch {
+          const snippet = text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)
+          throw new Error(`回傳不是資料（HTTP ${res.status}）｜網址：${url}｜內容開頭：${snippet}`)
+        }
         const pageRows = Array.isArray(json) ? json : (json.rows || [])
         total = Array.isArray(json) ? pageRows.length : (json.total ?? pageRows.length)
         rows = rows.concat(pageRows)
