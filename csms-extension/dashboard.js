@@ -240,6 +240,16 @@ function calcTimeliness(rows, days) {
     : { passed: fmt(passedAt), text: `未送審，期限 ${fmt(deadline)}，已逾期 ${hrs(businessMs(deadline, now))} 上班小時`, overdue: true }
 }
 
+// 診斷：讀一位個案的個案頁 HTML，只回傳網址路徑與含 110 的識別字名稱（不含個資）
+async function diagnoseCasePage(ca100id) {
+  const res = await fetch('/lcms/ca/edit28/' + encodeURIComponent(ca100id), { credentials: 'same-origin' })
+  const html = await res.text()
+  const paths = [...new Set((html.match(/\/lcms\/[A-Za-z0-9_\/]+/g) || []).map((p) => p.replace(/\/\d+/g, '/#')))]
+  const idents = [...new Set(html.match(/[A-Za-z_]*110[A-Za-z_]*/g) || [])]
+  const ctx = [...html.matchAll(/.{0,60}ca110id.{0,60}/gi)].slice(0, 10).map((m) => m[0].replace(/\d{4,}/g, '#').trim())
+  return { status: res.status, length: html.length, paths, idents, ctx }
+}
+
 // 清單資料中找計畫編號欄位（欄位名稱未確認，先找含 ca110 且結尾為 id 的欄位）
 function findCa110Id(row) {
   const key = Object.keys(row).find((k) => /ca110/i.test(k) && /id$/i.test(k))
@@ -421,6 +431,15 @@ document.addEventListener('click', async (e) => {
 })
 
 $('refresh').addEventListener('click', refresh)
+$('diagCase').addEventListener('click', async () => {
+  const row = lastData && QUERIES.filter((q) => q.kind === 'ca').map((q) => lastData[q.key]).find((d) => d && d.ok && d.rows.length)?.rows[0]
+  if (!row) { $('keys').textContent = '請先抓取，且至少一份個案清單有資料'; return }
+  $('keys').textContent = '讀取個案頁中…'
+  try {
+    const r = await runInCsms(diagnoseCasePage, [row.id])
+    $('keys').textContent = `HTTP ${r.status}，長度 ${r.length}\n【網址路徑】\n${r.paths.join('\n')}\n【含110識別字】\n${r.idents.join(', ')}\n【ca110id 上下文】\n${r.ctx.join('\n')}`
+  } catch (e) { $('keys').textContent = e.message }
+})
 $('showKeys').addEventListener('click', () => {
   if (!lastData) { $('keys').textContent = '請先抓取'; return }
   $('keys').textContent = QUERIES.map((q) => {
