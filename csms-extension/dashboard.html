@@ -31,9 +31,14 @@
   <h1>CSMS 每日待辦</h1>
   <div class="bar">
     <button id="refresh">從 CSMS 抓取</button>
-    <label>擬計畫期限：量表核過後 <input type="number" id="planDays" min="1" value="2" /> 個工作天內 A單位送審（週一至五 08:00–17:00，未扣國定假日）</label>
+    <label>擬計畫期限：量表核過後 <input type="number" id="planDays" min="1" value="2" /> 個工作天內 A單位送審（上班 08:00–17:00）</label>
     <button id="showKeys">顯示欄位名稱（除錯用）</button>
     <span id="status" class="note"></span>
+  </div>
+  <div class="bar">
+    <span id="calStatus" class="note">辦公日曆載入中…</span>
+    <label>其他停班日（颱風假等，民國或西元皆可，一行一個，如 115/09/02）：<br>
+      <textarea id="extraOff" rows="2" cols="30"></textarea></label>
   </div>
   <pre id="keys" class="note" style="white-space:pre-wrap"></pre>
   <div class="note">使用前先在另一個分頁登入 CSMS。本頁只讀取資料，不會消除 new! 標記，也不會把異動通報標成已讀；資料只存在這個分頁，關閉就清掉。</div>

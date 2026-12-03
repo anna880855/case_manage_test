@@ -125,7 +125,62 @@ async function fetchFlowsInPage(ids, gap) {
   return out
 }
 
-// 上班時間：週一至週五 08:00–17:00（每天 9 小時）。國定假日未扣除。
+// 上班時間 08:00–17:00（每天 9 小時）。
+// 工作日判斷：優先用人事行政總處辦公日曆（含國定假日、補班日），再扣除手動加入的停班日（如颱風假）。
+// 辦公日曆來源：ruyut/TaiwanCalendar（整理自政府資料開放平臺「中華民國政府行政機關辦公日曆表」）
+const CAL_URL = (y) => `https://cdn.jsdelivr.net/gh/ruyut/TaiwanCalendar/data/${y}.json`
+let calendar = {}      // 'YYYYMMDD' → true(放假) / false(上班)
+let extraOff = new Set() // 手動停班日 'YYYYMMDD'
+const ymd = (d) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`
+function isWorkday(d) {
+  const k = ymd(d)
+  if (extraOff.has(k)) return false
+  if (k in calendar) return !calendar[k]
+  const dow = d.getDay()
+  return dow !== 0 && dow !== 6
+}
+
+async function loadCalendar() {
+  const now = new Date()
+  const years = [now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1]
+  const loaded = [], failed = []
+  const cache = (await chrome.storage.local.get('calCache')).calCache || {}
+  for (const y of years) {
+    let data = cache[y] && Date.now() - cache[y].at < 7 * 86400000 ? cache[y].data : null
+    if (!data) {
+      try {
+        const res = await fetch(CAL_URL(y))
+        if (!res.ok) throw new Error(res.status)
+        const json = await res.json()
+        data = {}
+        for (const r of json) {
+          const k = String(r.date || r['西元日期'] || '').replace(/\D/g, '')
+          const h = r.isHoliday ?? (r['是否放假'] === '2' || r['是否放假'] === 2)
+          if (k.length === 8) data[k] = !!h
+        }
+        if (!Object.keys(data).length) throw new Error('格式不符')
+        cache[y] = { at: Date.now(), data }
+      } catch (e) {
+        data = cache[y] ? cache[y].data : null
+      }
+    }
+    if (data) { Object.assign(calendar, data); loaded.push(y - 1911) } else failed.push(y - 1911)
+  }
+  await chrome.storage.local.set({ calCache: cache })
+  $('calStatus').textContent = (loaded.length ? `已載入 ${loaded.join('、')} 年辦公日曆（含國定假日、補班）` : '') +
+    (failed.length ? `；${failed.join('、')} 年未載入，該年只扣週末` : '')
+}
+
+function parseExtraOff(text) {
+  const set = new Set()
+  for (const line of text.split(/[\n,，、\s]+/)) {
+    const m = /^(\d{2,4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/.exec(line.trim())
+    if (!m) continue
+    let y = +m[1]; if (y < 1911) y += 1911
+    set.add(`${y}${String(+m[2]).padStart(2, '0')}${String(+m[3]).padStart(2, '0')}`)
+  }
+  return set
+}
 const WORK_START = 8, WORK_END = 17, WORK_HOURS_PER_DAY = WORK_END - WORK_START
 
 // a→b 之間落在上班時間內的毫秒數
@@ -134,8 +189,7 @@ function businessMs(a, b) {
   let total = 0
   const d = new Date(a); d.setHours(0, 0, 0, 0)
   while (d < b) {
-    const dow = d.getDay()
-    if (dow !== 0 && dow !== 6) {
+    if (isWorkday(d)) {
       const s = new Date(d); s.setHours(WORK_START, 0, 0, 0)
       const e = new Date(d); e.setHours(WORK_END, 0, 0, 0)
       const from = Math.max(s, a), to = Math.min(e, b)
@@ -151,10 +205,9 @@ function addBusinessMs(start, ms) {
   let left = ms
   const d = new Date(start)
   while (true) {
-    const dow = d.getDay()
     const s = new Date(d); s.setHours(WORK_START, 0, 0, 0)
     const e = new Date(d); e.setHours(WORK_END, 0, 0, 0)
-    if (dow !== 0 && dow !== 6 && d < e) {
+    if (isWorkday(d) && d < e) {
       const from = d < s ? s : d
       const avail = e - from
       if (left <= avail) return new Date(from.getTime() + left)
@@ -376,5 +429,15 @@ $('showKeys').addEventListener('click', () => {
     return q.title + '：' + (row ? Object.keys(row).join(', ') : '（無資料）')
   }).join('\n')
 })
-chrome.storage.local.get('planDays').then(({ planDays }) => { $('planDays').value = planDays || 2 })
+chrome.storage.local.get(['planDays', 'extraOff']).then(({ planDays, extraOff: eo }) => {
+  $('planDays').value = planDays || 2
+  $('extraOff').value = eo || ''
+  extraOff = parseExtraOff(eo || '')
+})
+loadCalendar().then(render)
+$('extraOff').addEventListener('change', () => {
+  chrome.storage.local.set({ extraOff: $('extraOff').value })
+  extraOff = parseExtraOff($('extraOff').value)
+  render()
+})
 $('planDays').addEventListener('change', () => { chrome.storage.local.set({ planDays: $('planDays').value }); render() })
