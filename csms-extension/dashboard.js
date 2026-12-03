@@ -95,33 +95,40 @@ async function fetchInPage(queries, pageSize, gap) {
   return out
 }
 
-// 送退審紀錄（計畫頁最下方按鈕，GET，僅檢視）：解析成 [時間, 動作, 人員, 單位]
-async function fetchFlowInPage(ca110id) {
-  const res = await fetch('/lcms/ca/showCa110AunitSubmitL?ca110id=' + encodeURIComponent(ca110id) + '&_=' + Date.now(), { credentials: 'same-origin' })
-  if (res.status === 429) throw new Error('CSMS 回應請求過多（429），請稍後再試')
-  const html = await res.text()
-  const doc = new DOMParser().parseFromString(html, 'text/html')
-  return [...doc.querySelectorAll('tr')]
-    .map((tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent.replace(/\s+/g, ' ').trim()))
-    .filter((r) => r.length >= 2)
-}
-
-// 批次抓送退審紀錄（注入 CSMS 分頁執行，需自成一體），每筆間隔 gap 毫秒
-async function fetchFlowsInPage(ids, gap) {
+// 送退審紀錄（注入 CSMS 分頁執行，需自成一體）。
+// 每位個案：1) 讀個案頁 edit28，從「檢視評估及計畫-日期」按鈕取最新計畫編號 ca110id
+//           2) 讀該計畫的送退審紀錄 showCa110AunitSubmitL（計畫頁最下方按鈕）
+// 只用 GET 檢視，不送出資料。每次請求間隔 gap 毫秒，遇 429 等待重試。
+async function fetchPlanFlowsInPage(ca100ids, gap) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  let first = true
+  async function get(url) {
+    for (let i = 0; i < 4; i++) {
+      if (!first) await sleep(gap)
+      first = false
+      const res = await fetch(url, { credentials: 'same-origin' })
+      if (res.status !== 429) return res
+      await sleep(20000 * (i + 1))
+    }
+    throw new Error('CSMS 回應請求過多（429），請稍後再試')
+  }
   const out = {}
-  for (let i = 0; i < ids.length; i++) {
-    await sleep(gap)
+  for (const id of ca100ids) {
     try {
-      let res = await fetch('/lcms/ca/showCa110AunitSubmitL?ca110id=' + encodeURIComponent(ids[i]) + '&_=' + Date.now(), { credentials: 'same-origin' })
-      if (res.status === 429) { await sleep(15000); res = await fetch('/lcms/ca/showCa110AunitSubmitL?ca110id=' + encodeURIComponent(ids[i]) + '&_=' + Date.now(), { credentials: 'same-origin' }) }
-      if (res.status === 429) { out[ids[i]] = { ok: false, error: '429 請求過多' }; continue }
-      const doc = new DOMParser().parseFromString(await res.text(), 'text/html')
-      out[ids[i]] = { ok: true, rows: [...doc.querySelectorAll('tr')]
+      const page = await (await get('/lcms/ca/edit28/' + encodeURIComponent(id))).text()
+      const plans = [...page.matchAll(/CA100-EDIT-CA110-(\d+)'[^}]*?title:\s*'[^']*?(\d{2,3}\/\d{1,2}\/\d{1,2})'/g)]
+        .map((m) => ({ id: m[1], date: m[2] }))
+      if (!plans.length) { out[id] = { ok: false, error: '個案頁找不到計畫' }; continue }
+      const key = (p) => p.date.split('/').map((x) => x.padStart(3, '0')).join('') + p.id.padStart(15, '0')
+      const latest = plans.reduce((a, b) => (key(b) > key(a) ? b : a))
+      const html = await (await get('/lcms/ca/showCa110AunitSubmitL?ca110id=' + encodeURIComponent(latest.id) + '&_=' + Date.now())).text()
+      const doc = new DOMParser().parseFromString(html, 'text/html')
+      const rows = [...doc.querySelectorAll('tr')]
         .map((tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent.replace(/\s+/g, ' ').trim()))
-        .filter((r) => r.length >= 2) }
+        .filter((r) => r.length >= 2)
+      out[id] = { ok: true, ca110id: latest.id, planDate: latest.date, rows }
     } catch (e) {
-      out[ids[i]] = { ok: false, error: String(e.message || e) }
+      out[id] = { ok: false, error: String(e.message || e) }
     }
   }
   return out
@@ -267,12 +274,6 @@ async function diagnoseCasePage(ca100id) {
   return { status: res.status, length: html.length, paths, idents, ctx, snippet, url: res.url.replace(/\d{4,}/g, '#') }
 }
 
-// 清單資料中找計畫編號欄位（欄位名稱未確認，先找含 ca110 且結尾為 id 的欄位）
-function findCa110Id(row) {
-  const key = Object.keys(row).find((k) => /ca110/i.test(k) && /id$/i.test(k))
-  return key ? row[key] : null
-}
-
 // 民國日期時間 "115/12/02 17:38:47" → Date
 function rocDateTime(s) {
   const m = /(\d{2,3})\/(\d{1,2})\/(\d{1,2})\s*(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(s || '')
@@ -324,11 +325,11 @@ async function refresh() {
     // 新進初評／複評個案：自動抓送退審紀錄計算時效
     const ids = QUERIES.filter((q) => q.timeliness)
       .flatMap((q) => (lastData[q.key]?.ok ? lastData[q.key].rows : []))
-      .map(findCa110Id).filter(Boolean)
+      .map((r) => r.id)
     const uniq = [...new Set(ids)]
     if (uniq.length) {
-      $('status').textContent = `抓取新進個案的送退審紀錄（${uniq.length} 筆，約 ${uniq.length * GAP_MS / 1000} 秒）…`
-      lastFlows = await runInCsms(fetchFlowsInPage, [uniq, GAP_MS])
+      $('status').textContent = `抓取新進個案的送退審紀錄（${uniq.length} 位，每位 2 次查詢，約 ${uniq.length * 2 * GAP_MS / 1000} 秒以上）…`
+      lastFlows = await runInCsms(fetchPlanFlowsInPage, [uniq, GAP_MS])
       render()
     }
     $('status').textContent = '更新時間 ' + new Date().toLocaleTimeString()
@@ -348,12 +349,10 @@ function renderCa(q, data, planDays) {
   const head = `<tr><th>#</th><th>案號／狀態</th><th>姓名／身分證</th><th>CMS／福利身分</th><th>申請／開案</th>
     <th>評估</th><th>評估日期</th><th>核定日期</th><th>指派日期</th>${q.timeliness ? '<th>量表核過</th><th>時效</th>' : ''}<th>居住地</th><th>照專</th><th>送退審紀錄</th></tr>`
   const body = data.rows.map((r, i) => {
-    const pid = findCa110Id(r)
     let tl = null
     if (q.timeliness) {
-      const f = pid && lastFlows[pid]
-      if (!pid) tl = { text: '清單無計畫編號' }
-      else if (!f) tl = { text: '讀取中…' }
+      const f = lastFlows[r.id]
+      if (!f) tl = { text: '讀取中…' }
       else if (!f.ok) tl = { text: f.error }
       else tl = calcTimeliness(f.rows, Number(planDays) || 2)
     }
@@ -371,7 +370,7 @@ function renderCa(q, data, planDays) {
       ${q.timeliness ? `<td>${esc(tl.passed || '')}</td><td>${esc(tl.text)}</td>` : ''}
       <td>${esc(r.informTwnspname)}</td>
       <td>${esc(r.mainGb200)}<br>${esc(r.mainUser)}</td>
-      <td>${findCa110Id(r) ? `<button data-flow="${esc(findCa110Id(r))}">查看</button><div class="flow" id="flow-${esc(findCa110Id(r))}"></div>` : '<span class="note">清單無計畫編號</span>'}</td>
+      <td><button data-flow="${esc(r.id)}">查看</button><div class="flow" id="flow-${esc(q.key)}-${esc(r.id)}"></div></td>
     </tr>`
   }).join('')
   return `<table>${head}${body}</table>`
@@ -436,11 +435,12 @@ document.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-flow]')
   if (btn) {
     const id = btn.dataset.flow
-    const box = $('flow-' + id)
+    const box = btn.nextElementSibling
     box.textContent = '讀取中…'
     try {
-      const rows = await runInCsms(fetchFlowInPage, [id])
-      box.innerHTML = renderFlow(rows)
+      const f = lastFlows[id] || (await runInCsms(fetchPlanFlowsInPage, [[id], GAP_MS]))[id]
+      lastFlows[id] = f
+      box.innerHTML = f.ok ? `<div>最新計畫：${esc(f.planDate)}</div>` + renderFlow(f.rows) : esc(f.error)
     } catch (err) {
       box.textContent = err.message
     }
