@@ -255,7 +255,8 @@ async function diagnoseCasePage(ca100id) {
   const paths = [...new Set((html.match(/\/lcms\/[A-Za-z0-9_\/]+/g) || []).map((p) => p.replace(/\/\d+/g, '/#')))]
   const idents = [...new Set(html.match(/[A-Za-z_]*110[A-Za-z_]*/g) || [])]
   const ctx = [...html.matchAll(/.{0,60}ca110id.{0,60}/gi)].slice(0, 10).map((m) => m[0].replace(/\d{4,}/g, '#').trim())
-  return { status: res.status, length: html.length, paths, idents, ctx }
+  const snippet = res.status === 200 ? '' : html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300)
+  return { status: res.status, length: html.length, paths, idents, ctx, snippet, url: res.url.replace(/\d{4,}/g, '#') }
 }
 
 // 清單資料中找計畫編號欄位（欄位名稱未確認，先找含 ca110 且結尾為 id 的欄位）
@@ -445,7 +446,7 @@ $('diagCase').addEventListener('click', async () => {
   $('keys').textContent = '讀取個案頁中…（若遇 CSMS 限流會自動等待重試，最久約 2 分鐘）'
   try {
     const r = await runInCsms(diagnoseCasePage, [row.id])
-    $('keys').textContent = `HTTP ${r.status}，長度 ${r.length}\n【網址路徑】\n${r.paths.join('\n')}\n【含110識別字】\n${r.idents.join(', ')}\n【ca110id 上下文】\n${r.ctx.join('\n')}`
+    $('keys').textContent = `HTTP ${r.status}，長度 ${r.length}\n網址：${r.url}\n回傳內容：${r.snippet}\n【網址路徑】\n${r.paths.join('\n')}\n【含110識別字】\n${r.idents.join(', ')}\n【ca110id 上下文】\n${r.ctx.join('\n')}`
   } catch (e) { $('keys').textContent = e.message }
 })
 $('showKeys').addEventListener('click', () => {
