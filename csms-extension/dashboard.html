@@ -31,8 +31,10 @@
   <div class="bar">
     <button id="refresh">從 CSMS 抓取</button>
     <label>擬計畫期限：指派後 <input type="number" id="planDays" min="0" /> 天（留空不標示逾期）</label>
+    <button id="showKeys">顯示欄位名稱（除錯用）</button>
     <span id="status" class="note"></span>
   </div>
+  <pre id="keys" class="note" style="white-space:pre-wrap"></pre>
   <div class="note">使用前先在另一個分頁登入 CSMS。本頁只讀取資料，不會消除 new! 標記，也不會把異動通報標成已讀；資料只存在這個分頁，關閉就清掉。</div>
   <div id="summary" class="summary"></div>
   <div id="content"></div>

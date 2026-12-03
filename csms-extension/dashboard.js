@@ -92,14 +92,49 @@ async function fetchInPage(queries, pageSize, gap) {
   return out
 }
 
-// 送退審紀錄（GET，僅檢視）：解析成 [時間, 動作, 人員, 單位]
-async function fetchFlowInPage(ca100id) {
-  const res = await fetch('/lcms/ca/showFlowMessage/' + encodeURIComponent(ca100id), { credentials: 'same-origin' })
+// 送退審紀錄（計畫頁最下方按鈕，GET，僅檢視）：解析成 [時間, 動作, 人員, 單位]
+async function fetchFlowInPage(ca110id) {
+  const res = await fetch('/lcms/ca/showCa110AunitSubmitL?ca110id=' + encodeURIComponent(ca110id) + '&_=' + Date.now(), { credentials: 'same-origin' })
+  if (res.status === 429) throw new Error('CSMS 回應請求過多（429），請稍後再試')
   const html = await res.text()
   const doc = new DOMParser().parseFromString(html, 'text/html')
   return [...doc.querySelectorAll('tr')]
-    .map((tr) => [...tr.querySelectorAll('td')].map((td) => td.innerText.replace(/\s+/g, ' ').trim()))
+    .map((tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent.replace(/\s+/g, ' ').trim()))
     .filter((r) => r.length >= 2)
+}
+
+// 清單資料中找計畫編號欄位（欄位名稱未確認，先找含 ca110 且結尾為 id 的欄位）
+function findCa110Id(row) {
+  const key = Object.keys(row).find((k) => /ca110/i.test(k) && /id$/i.test(k))
+  return key ? row[key] : null
+}
+
+// 民國日期時間 "115/12/02 17:38:47" → Date
+function rocDateTime(s) {
+  const m = /(\d{2,3})\/(\d{1,2})\/(\d{1,2})\s*(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(s || '')
+  if (!m) return null
+  return new Date(+m[1] + 1911, +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0))
+}
+
+function renderFlow(rows) {
+  if (!rows.length) return '無紀錄'
+  const t = `<table><tr><th>時間</th><th>執行動作</th><th>操作人員</th><th>操作單位</th></tr>${
+    rows.map((r) => `<tr>${r.slice(0, 4).map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</table>`
+  // 量表核過 → A單位送審 的經過時間（取最後一次）
+  const passed = [...rows].reverse().find((r) => /量表核過/.test(r[1] || ''))
+  const submit = [...rows].reverse().find((r) => /A單位送審/.test(r[1] || ''))
+  let span = ''
+  if (passed && submit) {
+    const d1 = rocDateTime(passed[0]), d2 = rocDateTime(submit[0])
+    if (d1 && d2 && d2 >= d1) {
+      const h = (d2 - d1) / 3600000
+      span = `<div>量表核過 → A單位送審：${h < 24 ? h.toFixed(1) + ' 小時' : (h / 24).toFixed(1) + ' 天'}</div>`
+    }
+  } else if (passed && !submit) {
+    const d1 = rocDateTime(passed[0])
+    if (d1) span = `<div>量表核過至今尚未送審：${((Date.now() - d1) / 86400000).toFixed(1)} 天</div>`
+  }
+  return span + t
 }
 
 async function findCsmsTab() {
@@ -153,7 +188,7 @@ function renderCa(q, data, planDays) {
       <td>${days == null ? '' : days}${overdue ? '（逾期）' : ''}</td>
       <td>${esc(r.informTwnspname)}</td>
       <td>${esc(r.mainGb200)}<br>${esc(r.mainUser)}</td>
-      <td><button data-flow="${esc(r.id)}">查看</button><div class="flow" id="flow-${esc(r.id)}"></div></td>
+      <td>${findCa110Id(r) ? `<button data-flow="${esc(findCa110Id(r))}">查看</button><div class="flow" id="flow-${esc(findCa110Id(r))}"></div>` : '<span class="note">清單無計畫編號</span>'}</td>
     </tr>`
   }).join('')
   return `<table>${head}${body}</table>`
@@ -222,7 +257,7 @@ document.addEventListener('click', async (e) => {
     box.textContent = '讀取中…'
     try {
       const rows = await runInCsms(fetchFlowInPage, [id])
-      box.innerHTML = rows.length ? rows.map((r) => esc(r.join('｜'))).join('<br>') : '無紀錄'
+      box.innerHTML = renderFlow(rows)
     } catch (err) {
       box.textContent = err.message
     }
@@ -230,5 +265,13 @@ document.addEventListener('click', async (e) => {
 })
 
 $('refresh').addEventListener('click', refresh)
+$('showKeys').addEventListener('click', () => {
+  if (!lastData) { $('keys').textContent = '請先抓取'; return }
+  $('keys').textContent = QUERIES.map((q) => {
+    const d = lastData[q.key]
+    const row = d && d.ok && d.rows[0]
+    return q.title + '：' + (row ? Object.keys(row).join(', ') : '（無資料）')
+  }).join('\n')
+})
 chrome.storage.local.get('planDays').then(({ planDays }) => { if (planDays != null) $('planDays').value = planDays })
 $('planDays').addEventListener('change', () => { chrome.storage.local.set({ planDays: $('planDays').value }); render() })
