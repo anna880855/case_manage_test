@@ -254,7 +254,15 @@ async function diagnoseCasePage(ca100id) {
   const html = await res.text()
   const paths = [...new Set((html.match(/\/lcms\/[A-Za-z0-9_\/]+/g) || []).map((p) => p.replace(/\/\d+/g, '/#')))]
   const idents = [...new Set(html.match(/[A-Za-z_]*110[A-Za-z_]*/g) || [])]
-  const ctx = [...html.matchAll(/.{0,60}ca110id.{0,60}/gi)].slice(0, 10).map((m) => m[0].replace(/\d{4,}/g, '#').trim())
+  // 計畫清單相關程式碼片段（數字改 #，中文改 ○，避免個資）
+  const mask = (t) => t.replace(/\d{4,}/g, '#').replace(/[\u4e00-\u9fff]/g, '○').replace(/\s+/g, ' ').trim()
+  const grab = (re, n) => [...html.matchAll(re)].slice(0, n).map((m) => mask(m[0]))
+  const ctx = [
+    ...grab(/function refreshCa110List[\s\S]{0,700}/g, 1),
+    ...grab(/.{0,120}showCa110\/.{0,120}/g, 3),
+    ...grab(/.{0,120}ca110List(?!Max|Div).{0,120}/g, 5),
+    ...grab(/.{0,80}showCa110\(.{0,80}/g, 3),
+  ]
   const snippet = res.status === 200 ? '' : html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300)
   return { status: res.status, length: html.length, paths, idents, ctx, snippet, url: res.url.replace(/\d{4,}/g, '#') }
 }
