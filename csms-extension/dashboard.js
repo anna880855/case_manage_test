@@ -125,14 +125,53 @@ async function fetchFlowsInPage(ids, gap) {
   return out
 }
 
-// 時效：量表核過（最後一次）起算 days 天內須 A單位送審
+// 上班時間：週一至週五 08:00–17:00（每天 9 小時）。國定假日未扣除。
+const WORK_START = 8, WORK_END = 17, WORK_HOURS_PER_DAY = WORK_END - WORK_START
+
+// a→b 之間落在上班時間內的毫秒數
+function businessMs(a, b) {
+  if (b <= a) return 0
+  let total = 0
+  const d = new Date(a); d.setHours(0, 0, 0, 0)
+  while (d < b) {
+    const dow = d.getDay()
+    if (dow !== 0 && dow !== 6) {
+      const s = new Date(d); s.setHours(WORK_START, 0, 0, 0)
+      const e = new Date(d); e.setHours(WORK_END, 0, 0, 0)
+      const from = Math.max(s, a), to = Math.min(e, b)
+      if (to > from) total += to - from
+    }
+    d.setDate(d.getDate() + 1)
+  }
+  return total
+}
+
+// 從 start 起加上 ms 的上班時間，回傳到期時刻
+function addBusinessMs(start, ms) {
+  let left = ms
+  const d = new Date(start)
+  while (true) {
+    const dow = d.getDay()
+    const s = new Date(d); s.setHours(WORK_START, 0, 0, 0)
+    const e = new Date(d); e.setHours(WORK_END, 0, 0, 0)
+    if (dow !== 0 && dow !== 6 && d < e) {
+      const from = d < s ? s : d
+      const avail = e - from
+      if (left <= avail) return new Date(from.getTime() + left)
+      left -= avail
+    }
+    d.setDate(d.getDate() + 1); d.setHours(0, 0, 0, 0)
+  }
+}
+
+// 時效：量表核過（最後一次）起算 days 個工作天（每天 9 小時上班時間）內須 A單位送審
 function calcTimeliness(rows, days) {
   let passedIdx = -1
   rows.forEach((r, i) => { if (/量表核過/.test(r[1] || '')) passedIdx = i })
   if (passedIdx < 0) return { text: '無量表核過紀錄', overdue: false }
   const passedAt = rocDateTime(rows[passedIdx][0])
   if (!passedAt) return { text: '時間無法判讀', overdue: false }
-  const deadline = new Date(passedAt.getTime() + days * 86400000)
+  const deadline = addBusinessMs(passedAt, days * WORK_HOURS_PER_DAY * 3600000)
   const submitRow = rows.slice(passedIdx + 1).find((r) => /A單位送審/.test(r[1] || ''))
   const fmt = (d) => `${d.getFullYear() - 1911}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
   const hrs = (ms) => (ms / 3600000).toFixed(1)
@@ -140,12 +179,12 @@ function calcTimeliness(rows, days) {
     const at = rocDateTime(submitRow[0])
     if (!at) return { passed: fmt(passedAt), text: '已送審（時間無法判讀）', overdue: false }
     const late = at > deadline
-    return { passed: fmt(passedAt), text: `已送審，費時 ${hrs(at - passedAt)} 小時${late ? '（逾期）' : ''}`, overdue: late }
+    return { passed: fmt(passedAt), text: `已送審，費時 ${hrs(businessMs(passedAt, at))} 上班小時，期限 ${fmt(deadline)}${late ? '（逾期）' : ''}`, overdue: late }
   }
-  const left = deadline - Date.now()
-  return left >= 0
-    ? { passed: fmt(passedAt), text: `未送審，期限 ${fmt(deadline)}，剩 ${hrs(left)} 小時`, overdue: false, soon: left < 86400000 }
-    : { passed: fmt(passedAt), text: `未送審，已逾期 ${hrs(-left)} 小時`, overdue: true }
+  const now = new Date()
+  return now <= deadline
+    ? { passed: fmt(passedAt), text: `未送審，期限 ${fmt(deadline)}，剩 ${hrs(businessMs(now, deadline))} 上班小時`, overdue: false, soon: businessMs(now, deadline) < WORK_HOURS_PER_DAY * 3600000 }
+    : { passed: fmt(passedAt), text: `未送審，期限 ${fmt(deadline)}，已逾期 ${hrs(businessMs(deadline, now))} 上班小時`, overdue: true }
 }
 
 // 清單資料中找計畫編號欄位（欄位名稱未確認，先找含 ca110 且結尾為 id 的欄位）
