@@ -5,12 +5,10 @@ const BASE = 'https://csms.mohw.gov.tw'
 
 // 每個項目 = CSMS 某清單頁的查詢參數（取自 CA-LIST28 / CH-LIST100 / FH-LIST2 頁面原始碼）
 const QUERIES = [
-  { key: 'newInit', title: '新進初評個案（未消除 new!）', kind: 'ca',
+  { key: 'newInit', title: '新進初評個案（未消除 new!）', kind: 'ca', timeliness: true,
     path: '/lcms/ca/filter', params: { doQuery: 'true', qlist28: 'yes', qlist28read: 'false', ca110planType: '1' } },
-  { key: 'newRe', title: '新進複評個案（未消除 new!）', kind: 'ca',
+  { key: 'newRe', title: '新進複評個案（未消除 new!）', kind: 'ca', timeliness: true,
     path: '/lcms/ca/filter', params: { doQuery: 'true', qlist28: 'yes', qlist28read: 'false', ca110planType: '2' } },
-  { key: 'waitPlan', title: '照顧計畫待擬定', kind: 'ca', timeliness: true,
-    path: '/lcms/ca/filter', params: { doQuery: 'true', qlist28: 'yes', waitPi400aPlan: 'true' } },
   { key: 'planReject', title: '照顧計畫被退件', kind: 'ca', hot: true,
     path: '/lcms/ca/filter', params: { doQuery: 'true', qlist28: 'yes', planReject: 'true' } },
   { key: 'ch', title: '異動通報待讀取', kind: 'ch', hot: true,
@@ -294,13 +292,13 @@ async function refresh() {
     lastData = await runInCsms(fetchInPage, [QUERIES.map(({ key, path, params }) => ({ key, path, params })), PAGE, GAP_MS])
     lastFlows = {}
     render()
-    // 待擬定個案：自動抓送退審紀錄計算時效
+    // 新進初評／複評個案：自動抓送退審紀錄計算時效
     const ids = QUERIES.filter((q) => q.timeliness)
       .flatMap((q) => (lastData[q.key]?.ok ? lastData[q.key].rows : []))
       .map(findCa110Id).filter(Boolean)
     const uniq = [...new Set(ids)]
     if (uniq.length) {
-      $('status').textContent = `抓取待擬定個案的送退審紀錄（${uniq.length} 筆，約 ${uniq.length * GAP_MS / 1000} 秒）…`
+      $('status').textContent = `抓取新進個案的送退審紀錄（${uniq.length} 筆，約 ${uniq.length * GAP_MS / 1000} 秒）…`
       lastFlows = await runInCsms(fetchFlowsInPage, [uniq, GAP_MS])
       render()
     }
