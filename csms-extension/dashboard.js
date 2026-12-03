@@ -244,7 +244,13 @@ function calcTimeliness(rows, days) {
 
 // 診斷：讀一位個案的個案頁 HTML，只回傳網址路徑與含 110 的識別字名稱（不含個資）
 async function diagnoseCasePage(ca100id) {
-  const res = await fetch('/lcms/ca/edit28/' + encodeURIComponent(ca100id), { credentials: 'same-origin' })
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  let res
+  for (let i = 0; i < 4; i++) {
+    res = await fetch('/lcms/ca/edit28/' + encodeURIComponent(ca100id), { credentials: 'same-origin' })
+    if (res.status !== 429) break
+    await sleep(20000 * (i + 1)) // 遇限流等 20、40、60 秒再試
+  }
   const html = await res.text()
   const paths = [...new Set((html.match(/\/lcms\/[A-Za-z0-9_\/]+/g) || []).map((p) => p.replace(/\/\d+/g, '/#')))]
   const idents = [...new Set(html.match(/[A-Za-z_]*110[A-Za-z_]*/g) || [])]
@@ -436,7 +442,7 @@ $('refresh').addEventListener('click', refresh)
 $('diagCase').addEventListener('click', async () => {
   const row = lastData && QUERIES.filter((q) => q.kind === 'ca').map((q) => lastData[q.key]).find((d) => d && d.ok && d.rows.length)?.rows[0]
   if (!row) { $('keys').textContent = '請先抓取，且至少一份個案清單有資料'; return }
-  $('keys').textContent = '讀取個案頁中…'
+  $('keys').textContent = '讀取個案頁中…（若遇 CSMS 限流會自動等待重試，最久約 2 分鐘）'
   try {
     const r = await runInCsms(diagnoseCasePage, [row.id])
     $('keys').textContent = `HTTP ${r.status}，長度 ${r.length}\n【網址路徑】\n${r.paths.join('\n')}\n【含110識別字】\n${r.idents.join(', ')}\n【ca110id 上下文】\n${r.ctx.join('\n')}`
