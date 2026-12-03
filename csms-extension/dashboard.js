@@ -9,6 +9,8 @@ const QUERIES = [
     path: '/lcms/ca/filter', params: { doQuery: 'true', qlist28: 'yes', qlist28read: 'false', ca110planType: '1' } },
   { key: 'newRe', title: '新進複評個案（未消除 new!）', kind: 'ca', timeliness: true,
     path: '/lcms/ca/filter', params: { doQuery: 'true', qlist28: 'yes', qlist28read: 'false', ca110planType: '2' } },
+  { key: 'noteWait', title: '已照會未回復', kind: 'ca', hot: true,
+    path: '/lcms/ca/filter', params: { doQuery: 'true', qlist28: 'yes', qd111Resp: 'true' } },
   { key: 'planReject', title: '照顧計畫被退件', kind: 'ca', hot: true,
     path: '/lcms/ca/filter', params: { doQuery: 'true', qlist28: 'yes', planReject: 'true' } },
   { key: 'ch', title: '異動通報待讀取', kind: 'ch', hot: true,
