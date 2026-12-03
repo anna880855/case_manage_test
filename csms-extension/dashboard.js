@@ -18,10 +18,11 @@ const QUERIES = [
     path: '/lcms/ch/filter100', params: { doQuery: 'true', other: 'to', isread: '0',
       iframe_tab_params: 'cascade tabid=PORTAL', nextid: 'BOARD-CA-waitRead', format: '' } },
   { key: 'fh', title: '醫師意見書尚未讀取', kind: 'fh',
-    path: '/lcms/fh/filter', params: { doQuery: 'true', fh200HintPi400aHint: 'true' } },
+    path: '/lcms/fh/filter', params: { doQuery: 'true', qlist: 'list2', fh200HintPi400aHint: 'true' } },
 ]
 
 const PAGE = 100
+const GAP_MS = 4000 // CSMS 查詢按鈕本身有 3 秒冷卻，這裡每次間隔 4 秒
 let lastData = null
 
 const $ = (id) => document.getElementById(id)
@@ -49,7 +50,20 @@ function fmtDate(v) {
 }
 
 // 這個函式會被注入到 CSMS 分頁執行（同源，自動帶登入狀態）
-async function fetchInPage(queries, pageSize) {
+// CSMS 有流量限制（nginx 429），每次請求間隔 GAP 毫秒，遇 429 等待後重試
+async function fetchInPage(queries, pageSize, gap) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  let first = true
+  async function politeFetch(url) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (!first) await sleep(gap)
+      first = false
+      const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+      if (res.status !== 429) return res
+      await sleep(15000 * (attempt + 1))
+    }
+    throw new Error('CSMS 回應請求過多（429），請過幾分鐘再抓')
+  }
   const out = {}
   for (const q of queries) {
     try {
@@ -57,7 +71,7 @@ async function fetchInPage(queries, pageSize) {
       while (true) {
         const p = new URLSearchParams({ ...q.params, limit: String(pageSize), offset: String(offset) })
         const url = q.path + '?' + p.toString()
-        const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+        const res = await politeFetch(url)
         const text = await res.text()
         let json
         try { json = JSON.parse(text) } catch {
@@ -101,15 +115,18 @@ async function runInCsms(func, args) {
 }
 
 async function refresh() {
-  $('status').textContent = '抓取中…'
+  $('status').textContent = `抓取中…（為避免 CSMS 限流，每項間隔 ${GAP_MS / 1000} 秒，約需 ${QUERIES.length * GAP_MS / 1000} 秒）`
+  $('refresh').disabled = true
   $('status').className = 'note'
   try {
-    lastData = await runInCsms(fetchInPage, [QUERIES.map(({ key, path, params }) => ({ key, path, params })), PAGE])
+    lastData = await runInCsms(fetchInPage, [QUERIES.map(({ key, path, params }) => ({ key, path, params })), PAGE, GAP_MS])
     render()
     $('status').textContent = '更新時間 ' + new Date().toLocaleTimeString()
   } catch (e) {
     $('status').textContent = e.message
     $('status').className = 'err'
+  } finally {
+    $('refresh').disabled = false
   }
 }
 
